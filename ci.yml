@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, build, boot
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/app_db
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Create schema
+        run: npx drizzle-kit push
+
+      - name: Generate route types
+        run: npx next typegen
+
+      - name: Typecheck
+        run: npm exec tsc -- --noEmit
+
+      - name: Build
+        run: npm run build
+
+      - name: Boot and check health
+        run: |
+          npm run start &
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:3000/api/health > /dev/null; then
+              echo "health check passed after ${i} attempt(s)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "health check failed"
+          exit 1
+
+      - name: Seed the town and verify the ledger balances
+        run: |
+          curl -sf http://127.0.0.1:3000/api/seed
+          echo
+          curl -sf http://127.0.0.1:3000/api/stats | grep -q '"balanced":true' \
+            && echo "ledger balanced: credits = debits" \
+            || (echo "ledger integrity check FAILED" && exit 1)
